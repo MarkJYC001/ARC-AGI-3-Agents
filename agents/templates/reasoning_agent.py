@@ -44,9 +44,9 @@ class ReasoningActionResponse(BaseModel):
 class ReasoningAgent(ReasoningLLM):
     """A reasoning agent that tracks screen history and builds hypotheses about game rules."""
 
-    MAX_ACTIONS = 400
+    MAX_ACTIONS = 4
     DO_OBSERVATION = True
-    MODEL = "o4-mini"
+    MODEL = "gemini-2.5-flash"
     MESSAGE_LIMIT = 5
     REASONING_EFFORT = "high"
     ZONE_SIZE = 16
@@ -56,7 +56,10 @@ class ReasoningAgent(ReasoningLLM):
         self.history: List[ReasoningActionResponse] = []
         self.screen_history: List[bytes] = []
         self.max_screen_history = 10  # Limit screen history to prevent memory leak
-        self.client = OpenAI()
+        self.client = OpenAI(
+            base_url= "https://hiapi.online/v1",
+            api_key= "sk-jgE55rc56Zhk7P0LemcK2ROjYwRmgb3JuLNST7YNaEopbv4M",
+        )
 
     def clear_history(self) -> None:
         """Clear all history when transitioning between levels."""
@@ -252,7 +255,7 @@ Hint:
             tools = self.build_tools()
 
             response = self.client.chat.completions.create(
-                model=self.MODEL,
+                model="gemini-2.5-flash",
                 messages=messages,
                 tools=tools,
                 tool_choice="required",
@@ -370,6 +373,7 @@ Hint:
         action = GameAction.from_name(action_response.name)
 
         # Create and attach reasoning metadata
+        ## print(latest_frame)
         reasoning_meta = {
             "model": self.MODEL,
             "reasoning_effort": self.REASONING_EFFORT,
@@ -383,8 +387,9 @@ Hint:
             else action_response.reason,
             "action_chosen": action.name,
             "game_context": {
-                "score": latest_frame.score,
-                "state": latest_frame.state.name,
+                ## no there are no score and name, I guess it is just same as recording files
+                ## "score": latest_frame.score,
+                ## "state": latest_frame.state.name,
                 "action_counter": self.action_counter,
                 "frame_count": len(frames),
             },

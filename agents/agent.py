@@ -19,7 +19,7 @@ logger = logging.getLogger()
 class Agent(ABC):
     """Interface for an agent that plays one ARC-AGI-3 game."""
 
-    MAX_ACTIONS: int = 80  # to avoid looping forever if agent doesnt exit
+    MAX_ACTIONS: int = 20  # to avoid looping forever if agent doesnt exit
     ROOT_URL: str
 
     action_counter: int = 0
@@ -79,6 +79,13 @@ class Agent(ABC):
                     self.arc_env.observation_space if self.arc_env else None
                 ),
             )
+
+            # will only have 80 actions
+            with open(f"{self.recorder.filename}.action.csv", "a") as f:
+                    csv_line = f"{self.action_counter},{action.name}\n"
+                    f.write(csv_line)
+                # print(f"Agent taking action: {action.name}")
+            # actual action is not well captured, we do it additionally
             if frame := self.take_action(action):
                 self.append_frame(frame)
                 logger.info(
