@@ -192,13 +192,12 @@ class NeuralPolicyAgent(Agent):
         ]
         candidates.sort(key=lambda item: item[1], reverse=True)
         for action, score in candidates:
-            if not latest_frame.available_actions or action in latest_frame.available_actions:
-                action.reasoning = {
-                    "strategy": "neural_fallback",
-                    "selected_action": action.name,
-                    "score": round(score, 3),
-                }
-                return action
+            action.reasoning = {
+                "strategy": "neural_fallback",
+                "selected_action": action.name,
+                "score": round(score, 3),
+            }
+            return action
         return GameAction.RESET
 
     def _score_direction(self, latest_frame: FrameData, direction: str) -> float:
