@@ -87,6 +87,7 @@ class NeuralPolicyAgent(Agent):
         self.model = TinyPolicyNet()
         self.weights_loaded = False
         self.last_action: GameAction | None = None
+        self.last_status_sig: str | None = None
         self._ensure_model_dir()
         self._load_weights()
 
@@ -107,6 +108,9 @@ class NeuralPolicyAgent(Agent):
             if self.action_counter == 0:
                 return GameAction.RESET
             return self._fallback_policy(latest_frame)
+
+        if self._status_line_changed(latest_frame):
+            return self._prefer_exploration_after_status_change(latest_frame)
 
         if len(frames) >= 2 and self._frames_equal(frames[-2], frames[-1]):
             return self._repeat_until_change(latest_frame)
@@ -147,6 +151,7 @@ class NeuralPolicyAgent(Agent):
         best_index = int(torch.argmax(logits[0, : len(available)]).item())
         action = available[best_index]
         self.last_action = action
+        self.last_status_sig = self._status_signature(latest_frame)
         action.reasoning = {
             "strategy": "neural_policy_scaffold",
             "torch_available": True,
@@ -227,6 +232,7 @@ class NeuralPolicyAgent(Agent):
         candidates.sort(key=lambda item: item[1], reverse=True)
         action, score = candidates[0]
         self.last_action = action
+        self.last_status_sig = self._status_signature(latest_frame)
         action.reasoning = {
             "strategy": "neural_fallback",
             "selected_action": action.name,
@@ -238,6 +244,7 @@ class NeuralPolicyAgent(Agent):
         sequence = [GameAction.ACTION1, GameAction.ACTION4, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION1]
         action = sequence[self.action_counter % len(sequence)]
         self.last_action = action
+        self.last_status_sig = self._status_signature(latest_frame)
         action.reasoning = {
             "strategy": "neural_bootstrap_exploration",
             "selected_action": action.name,
@@ -249,6 +256,7 @@ class NeuralPolicyAgent(Agent):
         sequence = [GameAction.ACTION4, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION1]
         action = sequence[self.action_counter % len(sequence)]
         self.last_action = action
+        self.last_status_sig = self._status_signature(latest_frame)
         action.reasoning = {
             "strategy": "neural_stagnation_escape",
             "selected_action": action.name,
@@ -273,6 +281,26 @@ class NeuralPolicyAgent(Agent):
         return len(recent_frames) == 3 and all(frame.frame for frame in recent_frames) and len(
             {str(frame.frame) for frame in recent_frames}
         ) == 1
+
+    def _status_signature(self, latest_frame: FrameData) -> str:
+        arr = np.asarray(latest_frame.frame[0], dtype=np.int32) if latest_frame.frame else np.asarray([])
+        status = arr[-4:, :] if arr.size and arr.shape[0] >= 4 else arr
+        return str(status.tolist())
+
+    def _status_line_changed(self, latest_frame: FrameData) -> bool:
+        sig = self._status_signature(latest_frame)
+        changed = self.last_status_sig is not None and sig != self.last_status_sig
+        self.last_status_sig = sig
+        return changed
+
+    def _prefer_exploration_after_status_change(self, latest_frame: FrameData) -> GameAction:
+        action = GameAction.ACTION4 if self.action_counter % 2 == 0 else GameAction.ACTION2
+        self.last_action = action
+        action.reasoning = {
+            "strategy": "status_change_exploration",
+            "selected_action": action.name,
+        }
+        return action
 
     def _two_step_no_change_loss(self, frames: list[FrameData]) -> float:
         if len(frames) < 3:
