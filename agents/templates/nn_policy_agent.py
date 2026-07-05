@@ -179,7 +179,15 @@ class NeuralPolicyAgent(Agent):
         )
 
     def _fallback_policy(self, latest_frame: FrameData) -> GameAction:
-        for action in [GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4]:
+        directions = [
+            GameAction.ACTION1,
+            GameAction.ACTION2,
+            GameAction.ACTION3,
+            GameAction.ACTION4,
+        ]
+        offset = self.action_counter % len(directions)
+        ordered = directions[offset:] + directions[:offset]
+        for action in ordered:
             if not latest_frame.available_actions or action in latest_frame.available_actions:
                 action.reasoning = {"strategy": "neural_fallback", "selected_action": action.name}
                 return action
