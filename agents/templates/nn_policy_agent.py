@@ -167,30 +167,33 @@ class NeuralPolicyAgent(Agent):
         if arr.size == 0:
             return FrameFeatures(*(0.0 for _ in range(20)))
 
-        active = float(np.count_nonzero(arr))
-        blank = float(np.count_nonzero(arr == 0))
-        wall = float(np.count_nonzero(arr == 5))
-        color_9 = float(np.count_nonzero(arr == 9))
-        color_12 = float(np.count_nonzero(arr == 12))
+        split_row = max(int(arr.shape[0] * 0.8), 1)
+        board = arr[:split_row, :]
+
+        active = float(np.count_nonzero(board))
+        blank = float(np.count_nonzero(board == 0))
+        wall = float(np.count_nonzero(board == 5))
+        color_9 = float(np.count_nonzero(board == 9))
+        color_12 = float(np.count_nonzero(board == 12))
         color_5 = wall
-        color_3 = float(np.count_nonzero(arr == 3))
-        ys, xs = np.nonzero(arr)
+        color_3 = float(np.count_nonzero(board == 3))
+        ys, xs = np.nonzero(board)
         if len(xs) == 0:
             cx = cy = 0.0
             bbox_w = bbox_h = 0.0
         else:
-            cx = float(xs.mean() / max(arr.shape[1] - 1, 1))
-            cy = float(ys.mean() / max(arr.shape[0] - 1, 1))
-            bbox_w = float((xs.max() - xs.min() + 1) / arr.shape[1])
-            bbox_h = float((ys.max() - ys.min() + 1) / arr.shape[0])
+            cx = float(xs.mean() / max(board.shape[1] - 1, 1))
+            cy = float(ys.mean() / max(board.shape[0] - 1, 1))
+            bbox_w = float((xs.max() - xs.min() + 1) / board.shape[1])
+            bbox_h = float((ys.max() - ys.min() + 1) / board.shape[0])
 
         edge_activity = float(
-            np.count_nonzero(arr[0, :])
-            + np.count_nonzero(arr[-1, :])
-            + np.count_nonzero(arr[:, 0])
-            + np.count_nonzero(arr[:, -1])
+            np.count_nonzero(board[0, :])
+            + np.count_nonzero(board[-1, :])
+            + np.count_nonzero(board[:, 0])
+            + np.count_nonzero(board[:, -1])
         )
-        diagonal_activity = float(np.count_nonzero(np.diag(arr)) + np.count_nonzero(np.diag(np.fliplr(arr))))
+        diagonal_activity = float(np.count_nonzero(np.diag(board)) + np.count_nonzero(np.diag(np.fliplr(board))))
         status_line = arr[-4:, :] if arr.shape[0] >= 4 else arr
         status_line_activity = float(np.count_nonzero(status_line))
         status_line_color_mix = float(len(np.unique(status_line))) / 16.0
