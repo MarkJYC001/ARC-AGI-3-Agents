@@ -1,0 +1,22 @@
+source: ls20-9607627b.neuralpolicyagent.100.ee8665fe-f91f-4bba-af32-8cd167f8856b.recording.jsonl
+frame_shape: [64, 64]
+board_shape: [51, 64]
+status_shape: [13, 64]
+
+nodes:
+  - board (region)
+      rows: 51
+      cols: 64
+      dominant_colors: [(4, 2089), (3, 892), (5, 247), (9, 21)]
+  - status_line (hud)
+      rows: 13
+      cols: 64
+      unique_colors: [3, 4, 5, 8, 9, 11]
+
+edges:
+  - board -> status_line [separated_from]
+
+interpretation:
+  - The upper board encodes actionable state.
+  - The lower strip is a status line / HUD and should be tracked separately.
+  - Use board changes for state transitions; use HUD changes as auxiliary context.
