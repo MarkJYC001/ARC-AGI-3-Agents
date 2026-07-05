@@ -105,6 +105,9 @@ class NeuralPolicyAgent(Agent):
                 return GameAction.RESET
             return self._fallback_policy(latest_frame)
 
+        if self.action_counter < 5:
+            return self._bootstrap_exploration(latest_frame)
+
         if TORCH_AVAILABLE:
             try:
                 return self._choose_with_torch(latest_frame)
@@ -199,6 +202,22 @@ class NeuralPolicyAgent(Agent):
             }
             return action
         return GameAction.RESET
+
+    def _bootstrap_exploration(self, latest_frame: FrameData) -> GameAction:
+        sequence = [
+            GameAction.ACTION1,
+            GameAction.ACTION4,
+            GameAction.ACTION2,
+            GameAction.ACTION3,
+            GameAction.ACTION1,
+        ]
+        action = sequence[self.action_counter % len(sequence)]
+        action.reasoning = {
+            "strategy": "neural_bootstrap_exploration",
+            "selected_action": action.name,
+            "step": self.action_counter,
+        }
+        return action
 
     def _score_direction(self, latest_frame: FrameData, direction: str) -> float:
         features = self._extract_features(latest_frame)
