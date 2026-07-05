@@ -1,16 +1,11 @@
-"""Tiny NN-backed policy scaffold.
-
-This version is intentionally lightweight:
-- encode the latest frame into a fixed feature vector
-- score the four directional actions
-- fall back to a deterministic heuristic when torch is unavailable
-The goal is to create a safe base for later training or weight loading.
-"""
+"""NN-backed policy scaffold with trajectory training."""
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -32,15 +27,15 @@ except Exception:  # pragma: no cover - optional dependency
 
 
 class TinyPolicyNet(nn.Module if TORCH_AVAILABLE else object):  # type: ignore[misc]
-    def __init__(self, input_dim: int = 16) -> None:
+    def __init__(self, input_dim: int = 20) -> None:
         if TORCH_AVAILABLE:
             super().__init__()
             self.net = nn.Sequential(
-                nn.Linear(input_dim, 32),
+                nn.Linear(input_dim, 64),
                 nn.ReLU(),
-                nn.Linear(32, 16),
+                nn.Linear(64, 32),
                 nn.ReLU(),
-                nn.Linear(16, 4),
+                nn.Linear(32, 4),
             )
 
     def forward(self, x: Any) -> Any:
@@ -67,6 +62,10 @@ class FrameFeatures:
     levels_completed: float
     state_not_played: float
     state_game_over: float
+    status_line_activity: float
+    status_line_color_mix: float
+    status_line_edge_density: float
+    status_line_blank_ratio: float
 
     def as_array(self) -> np.ndarray:
         return np.array(list(self.__dict__.values()), dtype=np.float32)
@@ -78,14 +77,18 @@ class FrameFeatures:
 
 
 class NeuralPolicyAgent(Agent):
-    """A tiny policy network with deterministic fallback."""
+    """A tiny policy network that trains from recorded trajectories."""
 
     MAX_ACTIONS = 100
+    MODEL_PATH = Path("models/nn_policy_agent.pt")
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.model = TinyPolicyNet()
         self.weights_loaded = False
+        self.last_action: GameAction | None = None
+        self._ensure_model_dir()
+        self._load_weights()
 
     @property
     def name(self) -> str:
@@ -105,6 +108,9 @@ class NeuralPolicyAgent(Agent):
                 return GameAction.RESET
             return self._fallback_policy(latest_frame)
 
+        if len(frames) >= 2 and self._frames_equal(frames[-2], frames[-1]):
+            return self._repeat_until_change(latest_frame)
+
         if self.action_counter < 5:
             return self._bootstrap_exploration(latest_frame)
 
@@ -120,6 +126,11 @@ class NeuralPolicyAgent(Agent):
 
         return self._fallback_policy(latest_frame, no_change_loss=no_change_loss)
 
+    def cleanup(self, scorecard: Any = None) -> None:
+        super().cleanup(scorecard)
+        if TORCH_AVAILABLE:
+            self._train_from_recordings()
+
     def _choose_with_torch(
         self, latest_frame: FrameData, no_change_loss: float = 0.0
     ) -> GameAction:
@@ -130,14 +141,12 @@ class NeuralPolicyAgent(Agent):
         if no_change_loss > 0:
             logits = logits - no_change_loss
         order = [GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4]
-        if latest_frame.available_actions:
-            available = [a for a in order if a in latest_frame.available_actions]
-        else:
-            available = order
+        available = [a for a in order if not latest_frame.available_actions or a in latest_frame.available_actions]
         if not available:
             return GameAction.RESET
         best_index = int(torch.argmax(logits[0, : len(available)]).item())
         action = available[best_index]
+        self.last_action = action
         action.reasoning = {
             "strategy": "neural_policy_scaffold",
             "torch_available": True,
@@ -149,7 +158,7 @@ class NeuralPolicyAgent(Agent):
         frame = latest_frame.frame[0] if latest_frame.frame else []
         arr = np.asarray(frame, dtype=np.int32)
         if arr.size == 0:
-            return FrameFeatures(*(0.0 for _ in range(16)))
+            return FrameFeatures(*(0.0 for _ in range(20)))
 
         active = float(np.count_nonzero(arr))
         blank = float(np.count_nonzero(arr == 0))
@@ -175,6 +184,14 @@ class NeuralPolicyAgent(Agent):
             + np.count_nonzero(arr[:, -1])
         )
         diagonal_activity = float(np.count_nonzero(np.diag(arr)) + np.count_nonzero(np.diag(np.fliplr(arr))))
+        status_line = arr[-4:, :] if arr.shape[0] >= 4 else arr
+        status_line_activity = float(np.count_nonzero(status_line))
+        status_line_color_mix = float(len(np.unique(status_line))) / 16.0
+        status_line_edge_density = float(
+            np.count_nonzero(status_line[0, :]) + np.count_nonzero(status_line[-1, :])
+        ) / max(status_line.size, 1)
+        status_line_blank_ratio = float(np.count_nonzero(status_line == 0)) / max(status_line.size, 1)
+
         return FrameFeatures(
             active,
             blank,
@@ -192,6 +209,10 @@ class NeuralPolicyAgent(Agent):
             float(latest_frame.levels_completed),
             1.0 if latest_frame.state is GameState.NOT_PLAYED else 0.0,
             1.0 if latest_frame.state is GameState.GAME_OVER else 0.0,
+            status_line_activity,
+            status_line_color_mix,
+            status_line_edge_density,
+            status_line_blank_ratio,
         )
 
     def _fallback_policy(
@@ -204,24 +225,19 @@ class NeuralPolicyAgent(Agent):
             (GameAction.ACTION4, self._score_direction(latest_frame, "right", no_change_loss)),
         ]
         candidates.sort(key=lambda item: item[1], reverse=True)
-        for action, score in candidates:
-            action.reasoning = {
-                "strategy": "neural_fallback",
-                "selected_action": action.name,
-                "score": round(score, 3),
-            }
-            return action
-        return GameAction.RESET
+        action, score = candidates[0]
+        self.last_action = action
+        action.reasoning = {
+            "strategy": "neural_fallback",
+            "selected_action": action.name,
+            "score": round(score, 3),
+        }
+        return action
 
     def _bootstrap_exploration(self, latest_frame: FrameData) -> GameAction:
-        sequence = [
-            GameAction.ACTION1,
-            GameAction.ACTION4,
-            GameAction.ACTION2,
-            GameAction.ACTION3,
-            GameAction.ACTION1,
-        ]
+        sequence = [GameAction.ACTION1, GameAction.ACTION4, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION1]
         action = sequence[self.action_counter % len(sequence)]
+        self.last_action = action
         action.reasoning = {
             "strategy": "neural_bootstrap_exploration",
             "selected_action": action.name,
@@ -232,6 +248,7 @@ class NeuralPolicyAgent(Agent):
     def _stagnation_escape(self, latest_frame: FrameData) -> GameAction:
         sequence = [GameAction.ACTION4, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION1]
         action = sequence[self.action_counter % len(sequence)]
+        self.last_action = action
         action.reasoning = {
             "strategy": "neural_stagnation_escape",
             "selected_action": action.name,
@@ -239,37 +256,34 @@ class NeuralPolicyAgent(Agent):
         }
         return action
 
+    def _repeat_until_change(self, latest_frame: FrameData) -> GameAction:
+        if self.last_action is not None:
+            action = self.last_action
+            action.reasoning = {
+                "strategy": "repeat_until_change",
+                "selected_action": action.name,
+            }
+            return action
+        return self._fallback_policy(latest_frame)
+
+    def _frames_equal(self, prev: FrameData, curr: FrameData) -> bool:
+        return bool(prev.frame and curr.frame and str(prev.frame) == str(curr.frame))
+
     def _is_stagnant(self, recent_frames: list[FrameData]) -> bool:
-        if len(recent_frames) < 3:
-            return False
-        if not all(frame.frame for frame in recent_frames):
-            return False
-        signatures = [str(frame.frame) for frame in recent_frames]
-        return len(set(signatures)) == 1
+        return len(recent_frames) == 3 and all(frame.frame for frame in recent_frames) and len(
+            {str(frame.frame) for frame in recent_frames}
+        ) == 1
 
     def _two_step_no_change_loss(self, frames: list[FrameData]) -> float:
         if len(frames) < 3:
             return 0.0
-        prev_frame = frames[-2]
-        curr_frame = frames[-1]
-        if not prev_frame.frame or not curr_frame.frame:
-            return 0.0
-        prev_sig = str(prev_frame.frame)
-        curr_sig = str(curr_frame.frame)
-        if prev_sig == curr_sig:
-            return 1.0
-        return 0.0
+        return 1.0 if self._frames_equal(frames[-2], frames[-1]) else 0.0
 
     def _score_direction(
         self, latest_frame: FrameData, direction: str, no_change_loss: float = 0.0
     ) -> float:
         features = self._extract_features(latest_frame)
-        base = {
-            "up": 0.25,
-            "down": 0.25,
-            "left": 0.25,
-            "right": 0.25,
-        }[direction]
+        base = 0.25
         if direction == "up":
             return base + (1.0 - features.center_mass_y) * 0.5 + features.edge_activity * 0.01 - no_change_loss
         if direction == "down":
@@ -277,3 +291,103 @@ class NeuralPolicyAgent(Agent):
         if direction == "left":
             return base + (1.0 - features.center_mass_x) * 0.5 + features.bbox_w * 0.1 - no_change_loss
         return base + features.center_mass_x * 0.5 + features.bbox_h * 0.1 - no_change_loss
+
+    def _ensure_model_dir(self) -> None:
+        self.MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+    def _load_weights(self) -> None:
+        if not TORCH_AVAILABLE or not self.MODEL_PATH.exists():
+            return
+        try:
+            self.model.load_state_dict(torch.load(self.MODEL_PATH, map_location="cpu"))
+            self.weights_loaded = True
+            logger.info("Loaded NN weights from %s", self.MODEL_PATH)
+        except Exception as exc:
+            logger.warning("Failed to load NN weights: %s", exc)
+
+    def _save_weights(self) -> None:
+        if not TORCH_AVAILABLE:
+            return
+        try:
+            torch.save(self.model.state_dict(), self.MODEL_PATH)
+            logger.info("Saved NN weights to %s", self.MODEL_PATH)
+        except Exception as exc:
+            logger.warning("Failed to save NN weights: %s", exc)
+
+    def _train_from_recordings(self) -> None:
+        if not TORCH_AVAILABLE:
+            return
+        recordings_dir = Path(getattr(self.recorder, "filename", "")).parent
+        files = sorted(recordings_dir.glob("*.recording.jsonl"))
+        if not files:
+            return
+        samples: list[tuple[np.ndarray, int]] = []
+        for path in files:
+            try:
+                samples.extend(self._trajectory_samples(path))
+            except Exception as exc:
+                logger.warning("Skipping trajectory %s: %s", path, exc)
+        if not samples:
+            return
+
+        self.model.train()
+        optimizer = torch.optim.Adam(self.model.parameters(), lr=1e-3)
+        loss_fn = torch.nn.CrossEntropyLoss()
+        features = torch.tensor(np.stack([s[0] for s in samples]), dtype=torch.float32)
+        labels = torch.tensor([s[1] for s in samples], dtype=torch.long)
+
+        for _ in range(3):
+            optimizer.zero_grad()
+            logits = self.model(features)
+            loss = loss_fn(logits, labels)
+            loss.backward()
+            optimizer.step()
+
+        self._save_weights()
+        self.model.eval()
+
+    def _trajectory_samples(self, path: Path) -> list[tuple[np.ndarray, int]]:
+        events: list[dict[str, Any]] = []
+        with path.open("r", encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    events.append(json.loads(line))
+
+        action_csv = path.with_suffix(path.suffix + ".action.csv")
+        actions: list[str] = []
+        if action_csv.exists():
+            with action_csv.open("r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        _, action_name = line.split(",", 1)
+                        actions.append(action_name)
+
+        samples: list[tuple[np.ndarray, int]] = []
+        for idx, event in enumerate(events):
+            data = event.get("data", {})
+            frame = data.get("frame")
+            action_input = data.get("action_input", {})
+            if not frame or "id" not in action_input:
+                continue
+            action = GameAction.from_id(int(action_input["id"]))
+            if action not in [
+                GameAction.ACTION1,
+                GameAction.ACTION2,
+                GameAction.ACTION3,
+                GameAction.ACTION4,
+            ]:
+                continue
+            if idx < len(actions):
+                _ = actions[idx]
+            samples.append((self._extract_features_from_raw_frame(frame).normalized(), [
+                GameAction.ACTION1,
+                GameAction.ACTION2,
+                GameAction.ACTION3,
+                GameAction.ACTION4,
+            ].index(action)))
+        return samples
+
+    def _extract_features_from_raw_frame(self, frame: list[list[list[int]]]) -> FrameFeatures:
+        latest_frame = FrameData(levels_completed=0, frame=frame)
+        return self._extract_features(latest_frame)
