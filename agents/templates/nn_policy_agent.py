@@ -1,0 +1,186 @@
+"""Tiny NN-backed policy scaffold.
+
+This version is intentionally lightweight:
+- encode the latest frame into a fixed feature vector
+- score the four directional actions
+- fall back to a deterministic heuristic when torch is unavailable
+The goal is to create a safe base for later training or weight loading.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+from arcengine import FrameData, GameAction, GameState
+
+from ..agent import Agent
+
+logger = logging.getLogger(__name__)
+
+try:
+    import torch
+    import torch.nn as nn
+
+    TORCH_AVAILABLE = True
+except Exception:  # pragma: no cover - optional dependency
+    torch = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+    TORCH_AVAILABLE = False
+
+
+class TinyPolicyNet(nn.Module if TORCH_AVAILABLE else object):  # type: ignore[misc]
+    def __init__(self, input_dim: int = 16) -> None:
+        if TORCH_AVAILABLE:
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Linear(input_dim, 32),
+                nn.ReLU(),
+                nn.Linear(32, 16),
+                nn.ReLU(),
+                nn.Linear(16, 4),
+            )
+
+    def forward(self, x: Any) -> Any:
+        if TORCH_AVAILABLE:
+            return self.net(x)
+        raise RuntimeError("torch is not available")
+
+
+@dataclass
+class FrameFeatures:
+    active_cells: float
+    blank_cells: float
+    wall_cells: float
+    color_9_cells: float
+    color_12_cells: float
+    color_5_cells: float
+    color_3_cells: float
+    center_mass_x: float
+    center_mass_y: float
+    bbox_w: float
+    bbox_h: float
+    edge_activity: float
+    diagonal_activity: float
+    levels_completed: float
+    state_not_played: float
+    state_game_over: float
+
+    def as_array(self) -> np.ndarray:
+        return np.array(list(self.__dict__.values()), dtype=np.float32)
+
+
+class NeuralPolicyAgent(Agent):
+    """A tiny policy network with deterministic fallback."""
+
+    MAX_ACTIONS = 40
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.model = TinyPolicyNet()
+        self.weights_loaded = False
+
+    @property
+    def name(self) -> str:
+        return f"{super().name}.{self.MAX_ACTIONS}"
+
+    def is_done(self, frames: list[FrameData], latest_frame: FrameData) -> bool:
+        return latest_frame.state is GameState.WIN
+
+    def choose_action(
+        self, frames: list[FrameData], latest_frame: FrameData
+    ) -> GameAction:
+        if latest_frame.state is GameState.GAME_OVER:
+            return GameAction.RESET
+
+        if latest_frame.state is GameState.NOT_PLAYED:
+            if self.action_counter == 0:
+                return GameAction.RESET
+            return self._fallback_policy(latest_frame)
+
+        if TORCH_AVAILABLE:
+            try:
+                return self._choose_with_torch(latest_frame)
+            except Exception as exc:
+                logger.warning("Neural policy failed, falling back to heuristic: %s", exc)
+
+        return self._fallback_policy(latest_frame)
+
+    def _choose_with_torch(self, latest_frame: FrameData) -> GameAction:
+        features = torch.tensor(
+            self._extract_features(latest_frame).as_array(), dtype=torch.float32
+        ).unsqueeze(0)
+        logits = self.model(features)
+        order = [GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4]
+        if latest_frame.available_actions:
+            available = [a for a in order if a in latest_frame.available_actions]
+        else:
+            available = order
+        if not available:
+            return GameAction.RESET
+        best_index = int(torch.argmax(logits[0, : len(available)]).item())
+        action = available[best_index]
+        action.reasoning = {
+            "strategy": "neural_policy_scaffold",
+            "torch_available": True,
+            "best_index": best_index,
+        }
+        return action
+
+    def _extract_features(self, latest_frame: FrameData) -> FrameFeatures:
+        frame = latest_frame.frame[0] if latest_frame.frame else []
+        arr = np.asarray(frame, dtype=np.int32)
+        if arr.size == 0:
+            return FrameFeatures(*(0.0 for _ in range(16)))
+
+        active = float(np.count_nonzero(arr))
+        blank = float(np.count_nonzero(arr == 0))
+        wall = float(np.count_nonzero(arr == 5))
+        color_9 = float(np.count_nonzero(arr == 9))
+        color_12 = float(np.count_nonzero(arr == 12))
+        color_5 = wall
+        color_3 = float(np.count_nonzero(arr == 3))
+        ys, xs = np.nonzero(arr)
+        if len(xs) == 0:
+            cx = cy = 0.0
+            bbox_w = bbox_h = 0.0
+        else:
+            cx = float(xs.mean() / max(arr.shape[1] - 1, 1))
+            cy = float(ys.mean() / max(arr.shape[0] - 1, 1))
+            bbox_w = float((xs.max() - xs.min() + 1) / arr.shape[1])
+            bbox_h = float((ys.max() - ys.min() + 1) / arr.shape[0])
+
+        edge_activity = float(
+            np.count_nonzero(arr[0, :])
+            + np.count_nonzero(arr[-1, :])
+            + np.count_nonzero(arr[:, 0])
+            + np.count_nonzero(arr[:, -1])
+        )
+        diagonal_activity = float(np.count_nonzero(np.diag(arr)) + np.count_nonzero(np.diag(np.fliplr(arr))))
+        return FrameFeatures(
+            active,
+            blank,
+            wall,
+            color_9,
+            color_12,
+            color_5,
+            color_3,
+            cx,
+            cy,
+            bbox_w,
+            bbox_h,
+            edge_activity,
+            diagonal_activity,
+            float(latest_frame.levels_completed),
+            1.0 if latest_frame.state is GameState.NOT_PLAYED else 0.0,
+            1.0 if latest_frame.state is GameState.GAME_OVER else 0.0,
+        )
+
+    def _fallback_policy(self, latest_frame: FrameData) -> GameAction:
+        for action in [GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4]:
+            if not latest_frame.available_actions or action in latest_frame.available_actions:
+                action.reasoning = {"strategy": "neural_fallback", "selected_action": action.name}
+                return action
+        return GameAction.RESET

@@ -1,9 +1,9 @@
 # I want to have a directory playback/8022fb87-daec-4cb5-a4c4-d153b27d345c/ with each game_id as a json file
 import os
 import json
+import csv
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-import pandas as pd
 
 from tqdm import tqdm
 
@@ -29,14 +29,19 @@ ARC_COLORS = {
 
 
 
-file_name = "ls20-9607627b.reasoningagent.o4-mini.with-observe.high.a31b74c1-ad6d-408f-986d-6714f2f1daeb.recording.jsonl"
+file_name = "ls20-9607627b.rulebased.40.4a99ef7b-75a5-4182-ba77-84ed3e9d1910.recording.jsonl"
 guid = file_name.split(".")[-3]
 # game_id = file_name.split(".")[0]
 # I guess they are in correct order, but let's sort them just in case
 
 
 
-actions = pd.read_csv(f"recordings/{file_name}.action.csv", header=None, names=["action_counter", "action_name"])
+with open(
+    f"recordings/{file_name}.action.csv", newline="", encoding="utf-8"
+) as action_file:
+    actions = list(
+        csv.DictReader(action_file, fieldnames=["action_counter", "action_name"])
+    )
 
 valid_frame= 0
 with open("recordings/" + file_name) as f:
@@ -91,7 +96,10 @@ with open("recordings/" + file_name) as f:
         img = new_img
         
         # add the action info
-        text = f"Round {actions.iloc[valid_frame]['action_counter']}: after {actions.iloc[valid_frame]['action_name']}, the frame is LHS; "
+        text = (
+            f"Round {actions[valid_frame]['action_counter']}: after "
+            f"{actions[valid_frame]['action_name']}, the frame is LHS; "
+        )
                 # not fixed 5, 5 should be dynamic based on the number of lines
         draw = ImageDraw.Draw(img)
         font = ImageFont.load_default()
