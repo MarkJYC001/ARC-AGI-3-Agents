@@ -80,7 +80,7 @@ class FrameFeatures:
 class NeuralPolicyAgent(Agent):
     """A tiny policy network with deterministic fallback."""
 
-    MAX_ACTIONS = 40
+    MAX_ACTIONS = 100
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -108,22 +108,27 @@ class NeuralPolicyAgent(Agent):
         if self.action_counter < 5:
             return self._bootstrap_exploration(latest_frame)
 
+        no_change_loss = self._two_step_no_change_loss(frames)
         if len(frames) >= 3 and self._is_stagnant(frames[-3:]):
             return self._stagnation_escape(latest_frame)
 
         if TORCH_AVAILABLE:
             try:
-                return self._choose_with_torch(latest_frame)
+                return self._choose_with_torch(latest_frame, no_change_loss=no_change_loss)
             except Exception as exc:
                 logger.warning("Neural policy failed, falling back to heuristic: %s", exc)
 
-        return self._fallback_policy(latest_frame)
+        return self._fallback_policy(latest_frame, no_change_loss=no_change_loss)
 
-    def _choose_with_torch(self, latest_frame: FrameData) -> GameAction:
+    def _choose_with_torch(
+        self, latest_frame: FrameData, no_change_loss: float = 0.0
+    ) -> GameAction:
         features = torch.tensor(
             self._extract_features(latest_frame).normalized(), dtype=torch.float32
         ).unsqueeze(0)
         logits = self.model(features)
+        if no_change_loss > 0:
+            logits = logits - no_change_loss
         order = [GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4]
         if latest_frame.available_actions:
             available = [a for a in order if a in latest_frame.available_actions]
@@ -189,12 +194,14 @@ class NeuralPolicyAgent(Agent):
             1.0 if latest_frame.state is GameState.GAME_OVER else 0.0,
         )
 
-    def _fallback_policy(self, latest_frame: FrameData) -> GameAction:
+    def _fallback_policy(
+        self, latest_frame: FrameData, no_change_loss: float = 0.0
+    ) -> GameAction:
         candidates = [
-            (GameAction.ACTION1, self._score_direction(latest_frame, "up")),
-            (GameAction.ACTION2, self._score_direction(latest_frame, "down")),
-            (GameAction.ACTION3, self._score_direction(latest_frame, "left")),
-            (GameAction.ACTION4, self._score_direction(latest_frame, "right")),
+            (GameAction.ACTION1, self._score_direction(latest_frame, "up", no_change_loss)),
+            (GameAction.ACTION2, self._score_direction(latest_frame, "down", no_change_loss)),
+            (GameAction.ACTION3, self._score_direction(latest_frame, "left", no_change_loss)),
+            (GameAction.ACTION4, self._score_direction(latest_frame, "right", no_change_loss)),
         ]
         candidates.sort(key=lambda item: item[1], reverse=True)
         for action, score in candidates:
@@ -240,7 +247,22 @@ class NeuralPolicyAgent(Agent):
         signatures = [str(frame.frame) for frame in recent_frames]
         return len(set(signatures)) == 1
 
-    def _score_direction(self, latest_frame: FrameData, direction: str) -> float:
+    def _two_step_no_change_loss(self, frames: list[FrameData]) -> float:
+        if len(frames) < 3:
+            return 0.0
+        prev_frame = frames[-2]
+        curr_frame = frames[-1]
+        if not prev_frame.frame or not curr_frame.frame:
+            return 0.0
+        prev_sig = str(prev_frame.frame)
+        curr_sig = str(curr_frame.frame)
+        if prev_sig == curr_sig:
+            return 1.0
+        return 0.0
+
+    def _score_direction(
+        self, latest_frame: FrameData, direction: str, no_change_loss: float = 0.0
+    ) -> float:
         features = self._extract_features(latest_frame)
         base = {
             "up": 0.25,
@@ -249,9 +271,9 @@ class NeuralPolicyAgent(Agent):
             "right": 0.25,
         }[direction]
         if direction == "up":
-            return base + (1.0 - features.center_mass_y) * 0.5 + features.edge_activity * 0.01
+            return base + (1.0 - features.center_mass_y) * 0.5 + features.edge_activity * 0.01 - no_change_loss
         if direction == "down":
-            return base + features.center_mass_y * 0.5 + features.edge_activity * 0.01
+            return base + features.center_mass_y * 0.5 + features.edge_activity * 0.01 - no_change_loss
         if direction == "left":
-            return base + (1.0 - features.center_mass_x) * 0.5 + features.bbox_w * 0.1
-        return base + features.center_mass_x * 0.5 + features.bbox_h * 0.1
+            return base + (1.0 - features.center_mass_x) * 0.5 + features.bbox_w * 0.1 - no_change_loss
+        return base + features.center_mass_x * 0.5 + features.bbox_h * 0.1 - no_change_loss
