@@ -414,36 +414,35 @@ class NeuralPolicyAgent(Agent):
                         actions.append(action_name)
 
         samples: list[tuple[np.ndarray, int]] = []
+        previous_frame: list[list[list[int]]] | None = None
         for idx, event in enumerate(events):
             data = event.get("data", {})
             frame = data.get("frame")
-            action_input = data.get("action_input", {})
-            if not frame or "id" not in action_input:
+            if not frame:
                 continue
-            action = GameAction.from_id(int(action_input["id"]))
-            if action not in [
+            if idx >= len(actions):
+                continue
+            action_name = actions[idx]
+            action = GameAction[action_name] if action_name in GameAction.__members__ else None
+            if action is None or action not in [
                 GameAction.ACTION1,
                 GameAction.ACTION2,
                 GameAction.ACTION3,
                 GameAction.ACTION4,
             ]:
+                previous_frame = frame
                 continue
-            if idx < len(actions):
-                csv_action_name = actions[idx]
-                if csv_action_name and csv_action_name != action.name:
-                    logger.debug(
-                        "CSV/action mismatch in %s at %s: csv=%s json=%s",
-                        path,
-                        idx,
-                        csv_action_name,
-                        action.name,
-                    )
-            samples.append((self._extract_features_from_raw_frame(frame).normalized(), [
-                GameAction.ACTION1,
-                GameAction.ACTION2,
-                GameAction.ACTION3,
-                GameAction.ACTION4,
-            ].index(action)))
+            if previous_frame is not None and str(previous_frame) != str(frame):
+                samples.append((
+                    self._extract_features_from_raw_frame(previous_frame).normalized(),
+                    [
+                        GameAction.ACTION1,
+                        GameAction.ACTION2,
+                        GameAction.ACTION3,
+                        GameAction.ACTION4,
+                    ].index(action),
+                ))
+            previous_frame = frame
         return samples
 
     def _extract_features_from_raw_frame(self, frame: list[list[list[int]]]) -> FrameFeatures:
