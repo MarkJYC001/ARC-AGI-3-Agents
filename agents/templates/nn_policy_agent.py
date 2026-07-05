@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -133,6 +134,7 @@ class NeuralPolicyAgent(Agent):
     def cleanup(self, scorecard: Any = None) -> None:
         super().cleanup(scorecard)
         if TORCH_AVAILABLE:
+            self._log_trajectory_summary()
             self._train_from_recordings()
 
     def _choose_with_torch(
@@ -373,6 +375,22 @@ class NeuralPolicyAgent(Agent):
 
         self._save_weights()
         self.model.eval()
+
+    def _log_trajectory_summary(self) -> None:
+        recordings_dir = Path(getattr(self.recorder, "filename", "")).parent
+        files = sorted(recordings_dir.glob("*.recording.jsonl.action.csv"))
+        if not files:
+            return
+        totals: Counter[str] = Counter()
+        for path in files:
+            with path.open("r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    _, action_name = line.split(",", 1)
+                    totals[action_name] += 1
+        logger.info("Trajectory action histogram: %s", dict(totals))
 
     def _trajectory_samples(self, path: Path) -> list[tuple[np.ndarray, int]]:
         events: list[dict[str, Any]] = []
