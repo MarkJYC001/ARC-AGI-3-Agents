@@ -268,6 +268,10 @@ class NeuralPolicyAgent(Agent):
 
     def _repeat_until_change(self, latest_frame: FrameData) -> GameAction:
         if self.last_action is not None:
+            self._repeat_counter = getattr(self, "_repeat_counter", 0) + 1
+            if self._repeat_counter >= 2:
+                self._repeat_counter = 0
+                return self._stagnation_escape(latest_frame)
             action = self.last_action
             action.reasoning = {
                 "strategy": "repeat_until_change",
