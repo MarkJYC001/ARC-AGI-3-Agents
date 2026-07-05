@@ -108,6 +108,9 @@ class NeuralPolicyAgent(Agent):
         if self.action_counter < 5:
             return self._bootstrap_exploration(latest_frame)
 
+        if len(frames) >= 3 and self._is_stagnant(frames[-3:]):
+            return self._stagnation_escape(latest_frame)
+
         if TORCH_AVAILABLE:
             try:
                 return self._choose_with_torch(latest_frame)
@@ -218,6 +221,24 @@ class NeuralPolicyAgent(Agent):
             "step": self.action_counter,
         }
         return action
+
+    def _stagnation_escape(self, latest_frame: FrameData) -> GameAction:
+        sequence = [GameAction.ACTION4, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION1]
+        action = sequence[self.action_counter % len(sequence)]
+        action.reasoning = {
+            "strategy": "neural_stagnation_escape",
+            "selected_action": action.name,
+            "step": self.action_counter,
+        }
+        return action
+
+    def _is_stagnant(self, recent_frames: list[FrameData]) -> bool:
+        if len(recent_frames) < 3:
+            return False
+        if not all(frame.frame for frame in recent_frames):
+            return False
+        signatures = [str(frame.frame) for frame in recent_frames]
+        return len(set(signatures)) == 1
 
     def _score_direction(self, latest_frame: FrameData, direction: str) -> float:
         features = self._extract_features(latest_frame)
