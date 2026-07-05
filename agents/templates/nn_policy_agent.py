@@ -71,6 +71,11 @@ class FrameFeatures:
     def as_array(self) -> np.ndarray:
         return np.array(list(self.__dict__.values()), dtype=np.float32)
 
+    def normalized(self) -> np.ndarray:
+        arr = self.as_array()
+        scale = np.maximum(np.abs(arr).max(), 1.0)
+        return arr / scale
+
 
 class NeuralPolicyAgent(Agent):
     """A tiny policy network with deterministic fallback."""
@@ -110,7 +115,7 @@ class NeuralPolicyAgent(Agent):
 
     def _choose_with_torch(self, latest_frame: FrameData) -> GameAction:
         features = torch.tensor(
-            self._extract_features(latest_frame).as_array(), dtype=torch.float32
+            self._extract_features(latest_frame).normalized(), dtype=torch.float32
         ).unsqueeze(0)
         logits = self.model(features)
         order = [GameAction.ACTION1, GameAction.ACTION2, GameAction.ACTION3, GameAction.ACTION4]
@@ -179,16 +184,35 @@ class NeuralPolicyAgent(Agent):
         )
 
     def _fallback_policy(self, latest_frame: FrameData) -> GameAction:
-        directions = [
-            GameAction.ACTION1,
-            GameAction.ACTION2,
-            GameAction.ACTION3,
-            GameAction.ACTION4,
+        candidates = [
+            (GameAction.ACTION1, self._score_direction(latest_frame, "up")),
+            (GameAction.ACTION2, self._score_direction(latest_frame, "down")),
+            (GameAction.ACTION3, self._score_direction(latest_frame, "left")),
+            (GameAction.ACTION4, self._score_direction(latest_frame, "right")),
         ]
-        offset = self.action_counter % len(directions)
-        ordered = directions[offset:] + directions[:offset]
-        for action in ordered:
+        candidates.sort(key=lambda item: item[1], reverse=True)
+        for action, score in candidates:
             if not latest_frame.available_actions or action in latest_frame.available_actions:
-                action.reasoning = {"strategy": "neural_fallback", "selected_action": action.name}
+                action.reasoning = {
+                    "strategy": "neural_fallback",
+                    "selected_action": action.name,
+                    "score": round(score, 3),
+                }
                 return action
         return GameAction.RESET
+
+    def _score_direction(self, latest_frame: FrameData, direction: str) -> float:
+        features = self._extract_features(latest_frame)
+        base = {
+            "up": 0.25,
+            "down": 0.25,
+            "left": 0.25,
+            "right": 0.25,
+        }[direction]
+        if direction == "up":
+            return base + (1.0 - features.center_mass_y) * 0.5 + features.edge_activity * 0.01
+        if direction == "down":
+            return base + features.center_mass_y * 0.5 + features.edge_activity * 0.01
+        if direction == "left":
+            return base + (1.0 - features.center_mass_x) * 0.5 + features.bbox_w * 0.1
+        return base + features.center_mass_x * 0.5 + features.bbox_h * 0.1
