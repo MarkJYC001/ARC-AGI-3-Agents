@@ -425,7 +425,15 @@ class NeuralPolicyAgent(Agent):
             ]:
                 continue
             if idx < len(actions):
-                _ = actions[idx]
+                csv_action_name = actions[idx]
+                if csv_action_name and csv_action_name != action.name:
+                    logger.debug(
+                        "CSV/action mismatch in %s at %s: csv=%s json=%s",
+                        path,
+                        idx,
+                        csv_action_name,
+                        action.name,
+                    )
             samples.append((self._extract_features_from_raw_frame(frame).normalized(), [
                 GameAction.ACTION1,
                 GameAction.ACTION2,
